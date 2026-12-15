@@ -100,14 +100,18 @@ impl App {
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
-                if self.handle(key) {
+                if self.handle(terminal, key) {
                     return Ok(());
                 }
             }
         }
     }
 
-    fn handle(&mut self, key: KeyEvent) -> bool {
+    fn handle(
+        &mut self,
+        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+        key: KeyEvent,
+    ) -> bool {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if !(control && key.code == KeyCode::Char('d')) {
             self.delete_armed = None;
@@ -115,8 +119,8 @@ impl App {
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc if !control => return true,
             KeyCode::Char('c') if control => return true,
-            KeyCode::Left if control => self.copy(Direction::ToDevice),
-            KeyCode::Right if control => self.copy(Direction::ToLocal),
+            KeyCode::Left if control => self.copy(terminal, Direction::ToDevice),
+            KeyCode::Right if control => self.copy(terminal, Direction::ToLocal),
             KeyCode::Left => self.active = Side::Device,
             KeyCode::Right => self.active = Side::Local,
             KeyCode::Up => self.move_selection(-1),
@@ -132,11 +136,19 @@ impl App {
                 self.reconcile_side();
             }
             KeyCode::Enter => self.toggle_selected(),
-            KeyCode::Char('d') if control => self.delete_selected(),
+            KeyCode::Char('d') if control => self.delete_selected(terminal),
             KeyCode::Char('r') => self.refresh(),
             _ => {}
         }
         false
+    }
+
+    /// Paint a status line before a blocking operation (a large export or an
+    /// rmdoc conversion can take a while).
+    fn busy(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, text: String) {
+        self.status = text;
+        self.status_error = false;
+        let _ = terminal.draw(|frame| ui::draw(frame, self));
     }
 
     fn selected_node(&self) -> Option<&Node> {
@@ -182,10 +194,25 @@ impl App {
         }
     }
 
-    fn copy(&mut self, direction: Direction) {
+    fn copy(
+        &mut self,
+        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+        direction: Direction,
+    ) {
         let Some(node) = self.selected_node().cloned() else {
             return;
         };
+        self.busy(
+            terminal,
+            format!(
+                "copying {} {}…",
+                node.name(),
+                match direction {
+                    Direction::ToDevice => "to the device",
+                    Direction::ToLocal => "to the local folder",
+                }
+            ),
+        );
         match ops::copy(&mut self.lib, &node, direction) {
             Ok(message) => {
                 self.copies.insert(node.rel(), direction);
@@ -198,7 +225,7 @@ impl App {
         }
     }
 
-    fn delete_selected(&mut self) {
+    fn delete_selected(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) {
         let Some(node) = self.selected_node().cloned() else {
             return;
         };
@@ -224,6 +251,7 @@ impl App {
             return;
         }
         self.delete_armed = None;
+        self.busy(terminal, format!("deleting {}…", node.name()));
 
         let old_index = self.selected;
         match ops::delete(&self.lib, &node, side) {

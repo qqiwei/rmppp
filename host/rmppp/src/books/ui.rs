@@ -253,6 +253,8 @@ fn draw_cell(buffer: &mut Buffer, area: Rect, y: u16, cell: &Cell<'_>, side: Sid
         } else {
             "▸ "
         }
+    } else if side == Side::Device && node.device.as_ref().is_some_and(|item| item.annotated) {
+        "✎ "
     } else {
         "  "
     };

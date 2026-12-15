@@ -1,12 +1,20 @@
 //! File operations behind `rmppp books`: copy one row to the other side and
 //! delete a file on one side.
 
-use super::model::{Direction, Kind, Library, Node, Side};
+use super::model::{rmdoc_index, Direction, Kind, Library, Node, Side};
 use crate::cli::Format;
 use crate::sh;
 use crate::web::http::is_guid;
+use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// How long the books view waits for the web PDF export before falling back
+/// to the stored original.  Large exports either fail or stall the terminal.
+const EXPORT_TIMEOUT: u64 = 120;
+/// The rmdoc fallback only zips existing files, so it needs less time.
+const RMDOC_TIMEOUT: u64 = 300;
 
 /// Copy one file from its current side to the other.  Folders are navigation
 /// only and are never copied recursively.
@@ -34,13 +42,330 @@ fn copy_to_local(library: &mut Library, node: &Node) -> Result<String, String> {
     fs::create_dir_all(&directory)
         .map_err(|err| format!("cannot create {}: {err}", directory.display()))?;
     let destination = destination_path(node, &directory);
-    let bytes = library.client().download(id, Format::Pdf, &destination)?;
-    Ok(format!(
-        "downloaded {} ({} bytes) -> {}",
-        device.label(),
+    let host = crate::cli::ssh_host_from(&library.host);
+
+    // Check the ink again instead of trusting a cached row: the document may
+    // have been annotated since the folder was expanded.
+    let annotated = match has_annotations(&host, id) {
+        Some(value) => value,
+        None => device.annotated,
+    };
+
+    if annotated {
+        match copy_bundle(library, id, node, &destination) {
+            Ok(message) => return Ok(message),
+            Err(bundle_err) => {
+                // The bundle path is best-effort: an rmdoc that cannot be
+                // fetched or unpacked should not block a flattened export.
+                return match library.client().download_timeout(
+                    id,
+                    Format::Pdf,
+                    &destination,
+                    EXPORT_TIMEOUT,
+                ) {
+                    Ok(bytes) => Ok(format!(
+                        "copied {} ({} bytes) as a flattened PDF; the annotation bundle failed: {bundle_err}",
+                        device.label(),
+                        bytes
+                    )),
+                    Err(export_err) => Err(format!("{bundle_err}; flattened export also failed: {export_err}")),
+                };
+            }
+        }
+    }
+
+    match library
+        .client()
+        .download_timeout(id, Format::Pdf, &destination, EXPORT_TIMEOUT)
+    {
+        Ok(bytes) => Ok(format!(
+            "downloaded {} ({} bytes) -> {}",
+            device.label(),
+            bytes,
+            destination.display()
+        )),
+        Err(export_err) => {
+            if !is_guid(id) {
+                return Err(export_err);
+            }
+            // No annotations: the stored PDF is exactly the original import,
+            // so rsync is a lossless and much faster fallback for big files.
+            let remote = format!("{}/{id}.pdf", crate::mkdir::LIBRARY);
+            sh::pull_file(&host, &remote, &destination)
+                .map_err(|err| format!("{export_err}; rsync fallback failed: {err}"))?;
+            Ok(format!(
+                "export failed ({export_err}); copied the stored PDF (no annotations) -> {}",
+                destination.display()
+            ))
+        }
+    }
+}
+
+/// Annotated document: save the rmdoc bundle, the original PDF inside it, and
+/// an automatically converted annotated PDF next to them.
+fn copy_bundle(
+    library: &Library,
+    id: &str,
+    node: &Node,
+    destination: &Path,
+) -> Result<String, String> {
+    let rmdoc = destination.with_extension("rmdoc");
+    let bytes = library
+        .client()
+        .download_timeout(id, Format::Rmdoc, &rmdoc, RMDOC_TIMEOUT)?;
+    let index = rmdoc_index(&rmdoc)
+        .ok_or_else(|| format!("{} is not a readable rmdoc", rmdoc.display()))?;
+
+    let mut notes = vec![format!(
+        "saved {} ({} bytes, {} ink files)",
+        rmdoc.display(),
         bytes,
-        destination.display()
+        if index.annotated { "with" } else { "no" }
+    )];
+
+    match index.pdf_entry.as_deref() {
+        Some(entry) => match extract_rmdoc_pdf(&rmdoc, entry, destination) {
+            Ok(size) => notes.push(format!(
+                "original PDF -> {} ({} bytes)",
+                destination.display(),
+                size
+            )),
+            Err(err) => notes.push(format!("original PDF not extracted: {err}")),
+        },
+        None => notes.push("the rmdoc contains no PDF".to_owned()),
+    }
+
+    let annotated = destination.with_extension("annotated.pdf");
+    match convert_rmdoc(&rmdoc, &annotated) {
+        Ok(Some(method)) => notes.push(format!(
+            "annotated PDF -> {} ({method})",
+            annotated.display()
+        )),
+        Ok(None) => {
+            notes.push("no rmdoc→PDF converter (install rmdocs, remarquee or rmconvert)".to_owned())
+        }
+        Err(err) => notes.push(format!("annotated PDF not generated: {err}")),
+    }
+
+    Ok(format!("{}: {}", node.name(), notes.join("; ")))
+}
+
+/// Pull the `<uuid>.pdf` entry out of the bundle.  `unzip -p` writes it to a
+/// partial file so a failure never leaves a half PDF under the final name.
+fn extract_rmdoc_pdf(rmdoc: &Path, entry: &str, output: &Path) -> Result<u64, String> {
+    let name = output
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "book.pdf".to_owned());
+    let part = output.with_file_name(format!(".{name}.extract-{}", std::process::id()));
+    let file = fs::File::create(&part)
+        .map_err(|err| format!("cannot create {}: {err}", part.display()))?;
+    let status = Command::new("unzip")
+        .arg("-p")
+        .arg(rmdoc)
+        .arg(entry)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(file))
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|err| format!("run unzip: {err} (is unzip on PATH?)"))?;
+    if !status.success() {
+        let _ = fs::remove_file(&part);
+        return Err(format!("unzip exited with {:?}", status.code()));
+    }
+    let size = fs::metadata(&part)
+        .map(|meta| meta.len())
+        .map_err(|err| format!("cannot inspect {}: {err}", part.display()))?;
+    if size == 0 {
+        let _ = fs::remove_file(&part);
+        return Err("the PDF entry is empty".to_owned());
+    }
+    fs::rename(&part, output).map_err(|err| format!("cannot move the PDF into place: {err}"))?;
+    Ok(size)
+}
+
+/// One converter choice, detected on PATH in this order.  `remarquee` handles
+/// the Paper Pro's V6 pages; `rmdocs` and `rmconvert` are the fallbacks.
+enum Converter {
+    Remarquee(PathBuf),
+    Rmdocs(PathBuf),
+    Rmconvert(PathBuf),
+    Uv(PathBuf),
+}
+
+fn converter() -> Option<Converter> {
+    if let Some(path) = on_path("remarquee") {
+        return Some(Converter::Remarquee(path));
+    }
+    if let Some(path) = on_path("rmdocs") {
+        return Some(Converter::Rmdocs(path));
+    }
+    if let Some(path) = on_path("rmconvert") {
+        return Some(Converter::Rmconvert(path));
+    }
+    if let Some(path) = on_path("rmconvert.sh") {
+        return Some(Converter::Rmconvert(path));
+    }
+    if let Some(path) = on_path("uv") {
+        return Some(Converter::Uv(path));
+    }
+    None
+}
+
+fn on_path(name: &str) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Returns `None` when no converter is installed; `Some(method)` when a PDF
+/// was written.  Conversion happens out-of-process because the rM page format
+/// is a whole ecosystem of its own.
+fn convert_rmdoc(rmdoc: &Path, output: &Path) -> Result<Option<String>, String> {
+    let Some(converter) = converter() else {
+        return Ok(None);
+    };
+    let stem = output
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "book".to_owned());
+    let temp = output.with_file_name(format!(".{stem}.convert-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(&temp).map_err(|err| format!("cannot create {}: {err}", temp.display()))?;
+
+    let outcome: Result<(&'static str, PathBuf), String> = (|| {
+        Ok(match &converter {
+            Converter::Remarquee(exe) => {
+                let target = temp.join("out.pdf");
+                let first = run_converter(
+                    Command::new(exe)
+                        .arg("rmdoc")
+                        .arg("render-v6")
+                        .arg(rmdoc)
+                        .arg("--out")
+                        .arg(&target),
+                );
+                if let Err(first_err) = first {
+                    if let Err(second_err) = run_converter(
+                        Command::new(exe)
+                            .arg("rmdoc")
+                            .arg("render-legacy")
+                            .arg(rmdoc)
+                            .arg("--out")
+                            .arg(&target),
+                    ) {
+                        return Err(format!("{first_err}; legacy: {second_err}"));
+                    }
+                }
+                ("remarquee", target)
+            }
+            Converter::Rmdocs(exe) => {
+                run_converter(Command::new(exe).arg(rmdoc).arg(&temp))
+                    .map_err(|err| format!("rmdocs: {err}"))?;
+                ("rmdocs", pick_pdf(&temp)?)
+            }
+            Converter::Rmconvert(exe) => {
+                let target = temp.join("out.pdf");
+                run_converter(Command::new(exe).arg("-o").arg(&target).arg(rmdoc))
+                    .map_err(|err| format!("rmconvert: {err}"))?;
+                ("rmconvert", target)
+            }
+            Converter::Uv(exe) => {
+                let mut command = Command::new(exe);
+                command
+                    .arg("run")
+                    .arg("--with")
+                    .arg("rmdocs")
+                    .arg("rmdocs")
+                    .arg(rmdoc)
+                    .arg(&temp);
+                // cairocffi looks for libcairo by its Linux name; Homebrew's
+                // /opt/homebrew/lib provides libcairo.2.dylib.
+                if cfg!(target_os = "macos") && Path::new("/opt/homebrew/lib").is_dir() {
+                    let existing = env::var("DYLD_FALLBACK_LIBRARY_PATH").unwrap_or_default();
+                    let value = if existing.is_empty() {
+                        "/opt/homebrew/lib".to_owned()
+                    } else {
+                        format!("/opt/homebrew/lib:{existing}")
+                    };
+                    command.env("DYLD_FALLBACK_LIBRARY_PATH", value);
+                }
+                run_converter(&mut command).map_err(|err| format!("uv + rmdocs: {err}"))?;
+                ("uv + rmdocs", pick_pdf(&temp)?)
+            }
+        })
+    })();
+    let (method, produced) = match outcome {
+        Ok(pair) => pair,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(err);
+        }
+    };
+
+    let size = fs::metadata(&produced).map(|meta| meta.len()).unwrap_or(0);
+    if size == 0 {
+        let _ = fs::remove_dir_all(&temp);
+        return Err(format!("{} wrote an empty PDF", method));
+    }
+    fs::rename(&produced, output)
+        .map_err(|err| format!("cannot move the annotated PDF into place: {err}"))?;
+    let _ = fs::remove_dir_all(&temp);
+    Ok(Some(method.to_owned()))
+}
+
+fn run_converter(command: &mut Command) -> Result<(), String> {
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("cannot run the converter: {err}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = stderr
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("no error output");
+    Err(format!(
+        "exited with {:?}: {}",
+        output.status.code(),
+        detail.trim()
     ))
+}
+
+fn pick_pdf(dir: &Path) -> Result<PathBuf, String> {
+    let entries =
+        fs::read_dir(dir).map_err(|err| format!("cannot read {}: {err}", dir.display()))?;
+    let mut pdfs: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+        })
+        .collect();
+    pdfs.sort();
+    pdfs.into_iter()
+        .next()
+        .ok_or_else(|| format!("no PDF was produced in {}", dir.display()))
+}
+
+/// `Some(true)`/`Some(false)` when the device answered, `None` when it did
+/// not: an unknown answer must take the rmdoc path, which never loses ink.
+fn has_annotations(host: &str, id: &str) -> Option<bool> {
+    let script = format!("ls {}/{id}/*.rm 2>/dev/null | wc -l", crate::mkdir::LIBRARY);
+    sh::capture(host, &script)
+        .ok()?
+        .stdout
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|count| count > 0)
 }
 
 /// Where a device PDF lands locally: the paired PDF keeps its name; a paired
@@ -57,6 +382,12 @@ fn copy_to_device(library: &mut Library, node: &Node) -> Result<String, String> 
         .local
         .as_ref()
         .ok_or_else(|| format!("{} does not exist locally", node.name()))?;
+    if local.kind == Kind::Rmdoc {
+        return Err(format!(
+            "{} is a reMarkable bundle; the device accepts PDF/EPUB, not rmdoc",
+            local.label()
+        ));
+    }
     let source = library.local_path(&node.parent).join(&local.name);
     let folder = library.ensure_device_folder(&node.parent)?;
     let uploaded = library.client().upload(&source, folder.as_deref())?;

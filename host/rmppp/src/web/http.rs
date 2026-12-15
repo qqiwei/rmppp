@@ -209,6 +209,28 @@ impl Client {
 
     /// Download one document to `output`.  Returns the number of bytes written.
     pub fn download(&self, id: &str, format: Format, output: &Path) -> Result<u64, String> {
+        self.download_with(id, format, output, None)
+    }
+
+    /// Same as `download`, but give curl a hard deadline.  The books view uses
+    /// it so a stalled export cannot freeze the terminal forever.
+    pub fn download_timeout(
+        &self,
+        id: &str,
+        format: Format,
+        output: &Path,
+        seconds: u64,
+    ) -> Result<u64, String> {
+        self.download_with(id, format, output, Some(seconds))
+    }
+
+    fn download_with(
+        &self,
+        id: &str,
+        format: Format,
+        output: &Path,
+        timeout: Option<u64>,
+    ) -> Result<u64, String> {
         if output.is_dir() {
             return Err(format!("{} is a directory", output.display()));
         }
@@ -221,13 +243,25 @@ impl Client {
 
         let part = part_path(output)?;
         let url = self.url(&format!("/download/{id}/{}", format.endpoint()));
-        let out = curl(vec![
+        let mut args = vec![
             OsString::from("--output"),
             part.as_os_str().to_owned(),
             OsString::from("--write-out"),
             OsString::from("%{http_code}"),
-            OsString::from(url),
-        ])?;
+        ];
+        if let Some(seconds) = timeout {
+            args.push(OsString::from("--max-time"));
+            args.push(OsString::from(seconds.to_string()));
+        }
+        args.push(OsString::from(url));
+        let out = match curl(args) {
+            Ok(out) => out,
+            Err(err) => {
+                // A timeout or connection drop can leave curl's partial file.
+                let _ = fs::remove_file(&part);
+                return Err(err);
+            }
+        };
         let status: u16 = String::from_utf8_lossy(&out.stdout)
             .trim()
             .parse()

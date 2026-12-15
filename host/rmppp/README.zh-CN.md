@@ -105,9 +105,25 @@ rmppp books ~/Books --indent 2 --cache-ttl 60
 
 两侧都是 PDF 但大小不同时，两栏中间的黄色箭头给出拷贝方向：较大的文件视为
 源，箭头指向接收的一侧。真实拷贝发生后箭头变绿，并保持真实的覆盖方向。设备
-端大小通过 SSH 读文档旁的 `<uuid>.pdf`，每个展开的目录只发一次批量请求；不会
-碰网页导出接口的响应头，因为该固件上的 HEAD/Range 请求会卡住它唯一的 worker。
-这里读的是最初导入的 PDF，所以带批注的设备文档导出后会比显示的大小略大。
+端大小和批注数量通过 SSH 读 xochitl 已存好的 `<uuid>.pdf` 和 `<uuid>/*.rm`，
+每个展开的目录只发一次批量请求；不会碰网页导出接口的响应头，因为该固件上的
+HEAD/Range 请求会卡住它唯一的 worker。
+
+### 带批注的文档
+
+设备上有 `.rm` 笔迹的文档会在设备栏显示 `✎`。这种行对比的是 rmdoc 包内容
+（PDF 加全部笔迹）与本地 `X.rmdoc` 的大小，而不是 PDF 大小；没有批注的文档
+仍按 PDF 大小比较。对带批注的文档按 `ctrl+→` 会保存三个文件：
+
+- `X.rmdoc`：完整包（PDF + 所有笔迹层，对比时用的就是它）；
+- `X.pdf`：从包里解出来的原始 PDF；
+- `X.annotated.pdf`：自动由包里渲染出的带批注 PDF，使用 PATH 上找到的第一个
+  转换器：`remarquee`、`rmdocs`、`rmconvert`，或 `uv` + `rmdocs`
+  （`uv run --with rmdocs …`）。它是旁挂文件，不会单独成行。
+
+rmdoc 只能从设备取；`ctrl+←` 会拒绝上传 rmdoc，因为网页接口只接受 PDF/EPUB。
+想自动得到带批注的 PDF，安装任一转换器即可（`pipx install rmdocs`、
+`remarquee` 或 `rmconvert.sh`）；没有转换器时 rmdoc 和原始 PDF 仍会保存。
 
 目录按需加载：只有展开过的目录才会请求，并在 `--cache-ttl` 秒内复用缓存
 （默认 30；`0` 表示不复用）。未展开的目录不做对比。设备端删除通过 SSH 在

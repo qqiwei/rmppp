@@ -70,10 +70,11 @@ BOOKS:
     LOCAL_ROOT defaults to $RMPPP_BOOKS_ROOT (or $BOOKS_ROOT). --device limits
     the device side to a folder; --indent sets the width of one tree level
     (default 1, 0 flattens). --cache-ttl keeps an expanded folder fresh for
-    that many seconds (default 30, 0 disables). Only PDF/EPUB are compared; a
-    local EPUB pairs with the device's converted PDF. Keys: ←/→ switch panes,
-    ctrl+←/→ copy the selected file, ↑/↓ move, enter folds, ctrl+d twice
-    deletes, r clears the cache, q quits.
+    that many seconds (default 30, 0 disables). PDF/EPUB rows pair, and a
+    local EPUB pairs with the device's converted PDF. A document with device
+    ink is compared by its rmdoc bundle (X.rmdoc) instead of PDF sizes. Keys:
+    ←/→ switch panes, ctrl+←/→ copy the selected file, ↑/↓ move, enter folds,
+    ctrl+d twice deletes, r clears the cache, q quits.
 
 DEVICE PATHS:
     Paths are case-sensitive and separated by `/` (for example

@@ -15,7 +15,7 @@
 use std::env;
 use std::fs;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -154,6 +154,36 @@ pub fn capture(host: &str, remote: &str) -> Result<Captured, String> {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
+}
+
+/// Copy one file from the device with rsync over the same ssh transport.
+/// Used when the web export cannot produce a PDF but the stored original is
+/// still on the tablet.
+pub fn pull_file(host: &str, remote: &str, local: &Path) -> Result<u64, String> {
+    let mut command = Command::new("rsync");
+    command.arg("-a").arg("--no-owner").arg("--no-group");
+    let mut transport = rsync_transport(PORT);
+    if !attach_password(&mut command)? {
+        // A captured pull must fail fast instead of prompting on the TUI.
+        transport.push_str(" -o BatchMode=yes");
+    }
+    command
+        .arg("-e")
+        .arg(transport)
+        .arg(format!("{USER}@{host}:{remote}"))
+        .arg(local)
+        .stdin(Stdio::null());
+    let status = command
+        .status()
+        .map_err(|err| format!("run rsync: {err} (is rsync on PATH?)"))?;
+    // 24 = "some files vanished during transfer"; the file still arrived.
+    let code = status.code().unwrap_or(1);
+    if code != 0 && code != 24 {
+        return Err(format!("rsync exited with {code}"));
+    }
+    fs::metadata(local)
+        .map(|meta| meta.len())
+        .map_err(|err| format!("cannot inspect {}: {err}", local.display()))
 }
 
 fn prepare_command(

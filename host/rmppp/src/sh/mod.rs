@@ -38,6 +38,10 @@ pub fn capture(host: &str, remote: &str) -> Result<Captured, String> {
     ssh::capture(host, remote)
 }
 
+pub fn pull_file(host: &str, remote: &str, local: &std::path::Path) -> Result<u64, String> {
+    ssh::pull_file(host, remote, local)
+}
+
 /// Probe for tablets and print the same table as the old `--scan` action.
 pub fn scan(all: bool, mode: Mode) -> Result<(), String> {
     let (usb, lan, what) = match mode {

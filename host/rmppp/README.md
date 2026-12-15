@@ -110,15 +110,32 @@ navigation only and are never compared.
 | `r` | clear the folder cache and reload |
 | `q` / `esc` | quit |
 
-A yellow arrow between the panes suggests a direction for two PDFs whose sizes
+A yellow arrow between the panes suggests a direction for PDFs whose sizes
 differ: the larger file is treated as the source, so the arrow points at the
 side that would receive it. After an actual copy the arrow turns green and
-keeps the real direction. Device sizes are read over SSH from the
-`<uuid>.pdf` stored next to each document, one batch per expanded folder; the
-web export endpoint is never asked for headers because on this firmware a
-HEAD/range request stalls its single worker. The stored PDF is the original
-import, so an annotated device copy can export slightly larger than the size
-shown here.
+keeps the real direction. Device sizes and ink counts are read over SSH from
+the `<uuid>.pdf` and `<uuid>/*.rm` files xochitl already stores, one batch per
+expanded folder; the web export endpoint is never asked for headers because on
+this firmware a HEAD/range request stalls its single worker.
+
+### Annotated documents
+
+A document with `.rm` ink shows a `✎` marker on the device side. Its
+comparison uses the rmdoc payload (PDF plus ink) against the local
+`X.rmdoc`, not the PDF sizes; an unannotated document keeps the plain PDF
+comparison. `ctrl+→` on an annotated document saves three files:
+
+- `X.rmdoc` — the complete bundle (PDF plus every ink layer);
+- `X.pdf` — the original PDF extracted from the bundle;
+- `X.annotated.pdf` — rendered automatically from the bundle by the first
+  converter found on `PATH`: `remarquee`, `rmdocs`, `rmconvert`, or `uv`
+  with `rmdocs` (`uv run --with rmdocs …`). It is a sidecar and never
+  becomes a comparison row of its own.
+
+rmdoc is device input only: `ctrl+←` refuses to upload a bundle, because the
+web interface accepts PDF/EPUB. Install one of the converters (`pipx install
+rmdocs`, remarquee, or `rmconvert.sh`) to get the annotated PDF automatically;
+without one the bundle and original PDF are still saved.
 
 Listings are lazy: only an expanded folder is fetched, and it stays reusable
 for `--cache-ttl` seconds (default 30; `0` disables reuse). Collapsed folders
