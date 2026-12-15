@@ -6,7 +6,9 @@
 //! `X.pdf` occupy the same row.  Only PDF/EPUB files take part; folders are
 //! shown but never compared.
 
-use crate::cli::Format;
+use crate::cli::ssh_host_from;
+use crate::sh;
+use crate::web::http::is_guid;
 use crate::web::http::Client;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -408,18 +410,35 @@ impl Library {
         }
     }
 
-    /// Size of the device's PDF export.  The listing has no size field, so
-    /// this asks the download endpoint for headers only, once per ID/TTL.
-    pub fn device_size(&mut self, id: &str) -> Option<u64> {
-        if let Some(cached) = self.sizes.get(id) {
-            return cached;
+    /// Sizes of the device's stored PDF exports, read over SSH in one batch.
+    /// The download endpoint re-exports on demand, and on this firmware any
+    /// HEAD or range request blocks the single web worker, so the size comes
+    /// from the `<uuid>.pdf` file that xochitl already keeps next to the UUID.
+    fn device_sizes(&mut self, ids: &[String]) -> HashMap<String, u64> {
+        let mut found = HashMap::new();
+        let mut wanted = Vec::new();
+        for id in ids {
+            match self.sizes.get(id) {
+                Some(Some(size)) => {
+                    found.insert(id.clone(), size);
+                }
+                Some(None) => {}
+                None => wanted.push(id.clone()),
+            }
         }
-        let size = self
-            .client
-            .download_size(id, Format::Pdf)
-            .unwrap_or_default();
-        self.sizes.put(id, size);
-        size
+        if wanted.is_empty() {
+            return found;
+        }
+        let host = ssh_host_from(&self.host);
+        let measured = read_sizes(&host, &wanted);
+        for id in &wanted {
+            let size = measured.get(id).copied();
+            if let Some(size) = size {
+                found.insert(id.clone(), size);
+            }
+            self.sizes.put(id, size);
+        }
+        found
     }
 
     pub fn invalidate(&mut self, rel: &str) {
@@ -637,6 +656,20 @@ fn load_children(library: &mut Library, node: &mut Node) -> Result<(), String> {
 }
 
 fn annotate_sizes(library: &mut Library, nodes: &mut [Node]) {
+    let ids: Vec<String> = nodes
+        .iter()
+        .filter_map(|node| {
+            let (device, local) = (node.device.as_ref()?, node.local.as_ref()?);
+            if device.kind != Kind::Pdf || local.kind != Kind::Pdf || device.size.is_some() {
+                return None;
+            }
+            device.id.clone()
+        })
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let sizes = library.device_sizes(&ids);
     for node in nodes {
         let (Some(device), Some(local)) = (node.device.as_mut(), node.local.as_ref()) else {
             continue;
@@ -644,10 +677,43 @@ fn annotate_sizes(library: &mut Library, nodes: &mut [Node]) {
         if device.kind != Kind::Pdf || local.kind != Kind::Pdf || device.size.is_some() {
             continue;
         }
-        if let Some(id) = device.id.as_deref() {
-            device.size = library.device_size(id);
+        if let Some(size) = device.id.as_deref().and_then(|id| sizes.get(id)) {
+            device.size = Some(*size);
         }
     }
+}
+
+/// Read `<uuid>.pdf` sizes on the device in one SSH round trip.  A failure
+/// leaves the sizes unknown: the arrow is a hint, never a requirement.
+fn read_sizes(host: &str, ids: &[String]) -> HashMap<String, u64> {
+    let script = size_script(ids);
+    match sh::capture(host, &script) {
+        Ok(captured) if captured.code == 0 => parse_sizes(&captured.stdout),
+        _ => HashMap::new(),
+    }
+}
+
+fn size_script(ids: &[String]) -> String {
+    let mut script = format!("cd {} || exit 1; ", crate::mkdir::LIBRARY);
+    for id in ids {
+        if !is_guid(id) {
+            continue;
+        }
+        script.push_str(&format!(
+            "if [ -f '{id}.pdf' ]; then printf '%s %s\\n' '{id}' \"$(stat -c %s '{id}.pdf')\"; fi; "
+        ));
+    }
+    script
+}
+
+fn parse_sizes(stdout: &str) -> HashMap<String, u64> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let (id, size) = line.split_once(' ')?;
+            Some((id.to_owned(), size.trim().parse().ok()?))
+        })
+        .collect()
 }
 
 /// Merge one folder from both sides.  Folders pair by name; documents pair by
@@ -945,5 +1011,34 @@ mod tests {
         assert_eq!(human_size(900), "900B");
         assert_eq!(human_size(2048), "2.0K");
         assert_eq!(human_size(5 * 1024 * 1024), "5.0M");
+    }
+
+    #[test]
+    fn ssh_size_lines_are_parsed_and_bad_lines_ignored() {
+        let parsed = parse_sizes(
+            "0f386ed6-709b-4375-90e4-521e1857ec96 37227229\n\
+             second 12\n\
+             broken\n\
+             third not-a-number\n",
+        );
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed["0f386ed6-709b-4375-90e4-521e1857ec96"], 37_227_229);
+        assert_eq!(parsed["second"], 12);
+        assert!(parse_sizes("").is_empty());
+    }
+
+    #[test]
+    fn size_script_only_quotes_device_ids() {
+        let ids = vec![
+            "0f386ed6-709b-4375-90e4-521e1857ec96".to_owned(),
+            "Books/七杀简史".to_owned(),
+            "x'; rm -rf /".to_owned(),
+        ];
+        let script = size_script(&ids);
+        assert!(script.starts_with("cd "));
+        assert!(script.contains("0f386ed6-709b-4375-90e4-521e1857ec96.pdf"));
+        assert!(!script.contains("rm -rf"));
+        assert!(!script.contains("七杀"));
+        assert_eq!(script.matches("stat -c %s").count(), 1);
     }
 }

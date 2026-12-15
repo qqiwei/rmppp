@@ -169,10 +169,17 @@ impl App {
             return;
         };
         let path = row.path.clone();
-        if let Err(err) = self.tree.toggle(&mut self.lib, &path) {
-            self.set_error(err);
+        match self.tree.toggle(&mut self.lib, &path) {
+            Ok(()) => {
+                self.refresh_rows();
+                self.status = format!("{} rows", self.rows.len());
+                self.status_error = false;
+            }
+            Err(err) => {
+                self.refresh_rows();
+                self.set_error(err);
+            }
         }
-        self.refresh_rows();
     }
 
     fn copy(&mut self, direction: Direction) {

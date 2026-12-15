@@ -258,30 +258,6 @@ impl Client {
         Ok(fs::metadata(output).map(|meta| meta.len()).unwrap_or(0))
     }
 
-    /// Size of a document export without downloading the body.  The listing
-    /// has no size field; HEAD is usually enough, and a one-byte range request
-    /// covers firmware that only reports the total there.
-    pub fn download_size(&self, id: &str, format: Format) -> Result<Option<u64>, String> {
-        let url = self.url(&format!("/download/{id}/{}", format.endpoint()));
-        let head = curl(vec![OsString::from("--head"), OsString::from(url.clone())])?;
-        let headers = String::from_utf8_lossy(&head.stdout);
-        if let Some(size) = content_length(&headers) {
-            return Ok(Some(size));
-        }
-
-        let out = curl(vec![
-            OsString::from("--range"),
-            OsString::from("0-0"),
-            OsString::from("--dump-header"),
-            OsString::from("-"),
-            OsString::from("--output"),
-            OsString::from(null_device()),
-            OsString::from(url),
-        ])?;
-        let headers = String::from_utf8_lossy(&out.stdout);
-        Ok(content_range_total(&headers))
-    }
-
     /// Find one document or folder by full path or trailing path segment.  A
     /// bare name works only when it is unambiguous.
     pub(crate) fn resolve_entry(&self, target: &str, folder: bool) -> Result<Entry, String> {
@@ -650,53 +626,6 @@ fn part_path(output: &Path) -> Result<PathBuf, String> {
     Ok(output.with_file_name(format!(".{name}.part-{}", std::process::id())))
 }
 
-fn null_device() -> &'static str {
-    if cfg!(windows) {
-        "NUL"
-    } else {
-        "/dev/null"
-    }
-}
-
-/// `Content-Length` of a successful (200) response.  A zero length is treated
-/// as "not reported" so the range fallback gets a chance.
-fn content_length(headers: &str) -> Option<u64> {
-    if response_status(headers)? != 200 {
-        return None;
-    }
-    headers.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        if !name.trim().eq_ignore_ascii_case("content-length") {
-            return None;
-        }
-        let size = value.trim().parse::<u64>().ok()?;
-        (size > 0).then_some(size)
-    })
-}
-
-/// Total size from `Content-Range: bytes 0-0/12345`.
-fn content_range_total(headers: &str) -> Option<u64> {
-    let status = response_status(headers)?;
-    if status != 200 && status != 206 {
-        return None;
-    }
-    headers.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        if !name.trim().eq_ignore_ascii_case("content-range") {
-            return None;
-        }
-        value.rsplit_once('/')?.1.trim().parse::<u64>().ok()
-    })
-}
-
-fn response_status(headers: &str) -> Option<u16> {
-    headers
-        .lines()
-        .filter(|line| line.starts_with("HTTP/"))
-        .filter_map(|line| line.split_whitespace().nth(1)?.parse::<u16>().ok())
-        .next_back()
-}
-
 fn curl(args: Vec<OsString>) -> Result<Output, String> {
     let mut command = Command::new("curl");
     command
@@ -819,26 +748,6 @@ mod tests {
         assert_eq!(status, 201);
         assert_eq!(body, b"{\n  \"a\": 1\n}");
         assert!(split_status("no newline").is_err());
-    }
-
-    #[test]
-    fn download_sizes_come_from_headers_not_the_body() {
-        let headers = "HTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n";
-        assert_eq!(content_length(headers), Some(1234));
-        assert_eq!(
-            content_length("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
-            None
-        );
-        assert_eq!(
-            content_length("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\n"),
-            None
-        );
-        assert_eq!(
-            content_range_total(
-                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/98765\r\n\r\n"
-            ),
-            Some(98_765)
-        );
     }
 
     #[test]

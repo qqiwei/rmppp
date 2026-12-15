@@ -16,7 +16,7 @@ use std::env;
 use std::fs;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// Where the tablet shows its SSH password (used by the first-run hint).
@@ -145,6 +145,9 @@ pub struct Captured {
 
 pub fn capture(host: &str, remote: &str) -> Result<Captured, String> {
     let mut command = prepare_command(host, USER, PORT, Some(remote), false)?;
+    // Never let a captured ssh read the caller's stdin: in `rmppp books` that
+    // stdin is the raw TUI terminal, and ssh would swallow the next keypress.
+    command.stdin(Stdio::null());
     let output = command.output().map_err(|err| format!("run ssh: {err}"))?;
     Ok(Captured {
         code: output.status.code().unwrap_or(1),
