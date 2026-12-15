@@ -807,26 +807,38 @@ fn is_sidecar(name: &str) -> bool {
 /// Read `<uuid>.pdf` sizes on the device in one SSH round trip.  A failure
 /// leaves the sizes unknown: the arrow is a hint, never a requirement.
 fn read_sizes(host: &str, ids: &[String]) -> HashMap<String, DeviceInfo> {
-    let script = size_script(ids);
-    match sh::capture(host, &script) {
-        Ok(captured) if captured.code == 0 => parse_sizes(&captured.stdout),
-        _ => HashMap::new(),
+    // Dropbear drops the connection when the remote command gets too long, so
+    // a big folder is split into several small SSH batches.
+    const CHUNK: usize = 80;
+    let mut found = HashMap::new();
+    for chunk in ids.chunks(CHUNK) {
+        let script = size_script(chunk);
+        if let Ok(captured) = sh::capture(host, &script) {
+            if captured.code == 0 {
+                found.extend(parse_sizes(&captured.stdout));
+            }
+        }
     }
+    found
 }
 
 fn size_script(ids: &[String]) -> String {
-    let mut script = format!("cd {} || exit 1; ", crate::mkdir::LIBRARY);
+    let mut quoted = String::new();
     for id in ids {
         if !is_guid(id) {
             continue;
         }
-        script.push_str(&format!(
-            "if [ -f '{id}.pdf' ]; then rmn=$(ls '{id}'/*.rm 2>/dev/null | wc -l); \
-             rmb=$(cat '{id}'/*.rm 2>/dev/null | wc -c); \
-             printf '%s %s %s %s\\n' '{id}' \"$(stat -c %s '{id}.pdf')\" \"$rmn\" \"$rmb\"; fi; "
-        ));
+        quoted.push_str(&format!(" '{id}'"));
     }
-    script
+    format!(
+        "cd {} || exit 1; for i in{quoted}; do \
+         if [ -f \"$i.pdf\" ]; then \
+         rmn=$(ls \"$i\"/*.rm 2>/dev/null | wc -l); \
+         rmb=$(cat \"$i\"/*.rm 2>/dev/null | wc -c); \
+         printf '%s %s %s %s\\n' \"$i\" \"$(stat -c %s \"$i.pdf\")\" \"$rmn\" \"$rmb\"; \
+         fi; done",
+        crate::mkdir::LIBRARY
+    )
 }
 
 fn parse_sizes(stdout: &str) -> HashMap<String, DeviceInfo> {
@@ -1456,7 +1468,7 @@ mod tests {
         ];
         let script = size_script(&ids);
         assert!(script.starts_with("cd "));
-        assert!(script.contains("0f386ed6-709b-4375-90e4-521e1857ec96.pdf"));
+        assert!(script.contains("for i in '0f386ed6-709b-4375-90e4-521e1857ec96';"));
         assert!(!script.contains("rm -rf"));
         assert!(!script.contains("七杀"));
         assert_eq!(script.matches("stat -c %s").count(), 1);
