@@ -8,6 +8,7 @@
 mod books;
 mod cli;
 mod mkdir;
+mod rmdoc;
 mod sh;
 mod web;
 

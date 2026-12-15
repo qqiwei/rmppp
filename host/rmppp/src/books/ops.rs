@@ -123,16 +123,20 @@ fn copy_bundle(
         if index.annotated { "with" } else { "no" }
     )];
 
-    match index.pdf_entry.as_deref() {
-        Some(entry) => match extract_rmdoc_pdf(&rmdoc, entry, destination) {
-            Ok(size) => notes.push(format!(
+    match crate::rmdoc::extract_pdf(&rmdoc) {
+        Ok(Some(pdf)) => match fs::write(destination, &pdf) {
+            Ok(()) => notes.push(format!(
                 "original PDF -> {} ({} bytes)",
                 destination.display(),
-                size
+                pdf.len()
             )),
-            Err(err) => notes.push(format!("original PDF not extracted: {err}")),
+            Err(err) => notes.push(format!(
+                "original PDF not written to {}: {err}",
+                destination.display()
+            )),
         },
-        None => notes.push("the rmdoc contains no PDF".to_owned()),
+        Ok(None) => notes.push("the rmdoc contains no PDF".to_owned()),
+        Err(err) => notes.push(format!("original PDF not extracted: {err}")),
     }
 
     let annotated = destination.with_extension("annotated.pdf");
@@ -148,40 +152,6 @@ fn copy_bundle(
     }
 
     Ok(format!("{}: {}", node.name(), notes.join("; ")))
-}
-
-/// Pull the `<uuid>.pdf` entry out of the bundle.  `unzip -p` writes it to a
-/// partial file so a failure never leaves a half PDF under the final name.
-fn extract_rmdoc_pdf(rmdoc: &Path, entry: &str, output: &Path) -> Result<u64, String> {
-    let name = output
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "book.pdf".to_owned());
-    let part = output.with_file_name(format!(".{name}.extract-{}", std::process::id()));
-    let file = fs::File::create(&part)
-        .map_err(|err| format!("cannot create {}: {err}", part.display()))?;
-    let status = Command::new("unzip")
-        .arg("-p")
-        .arg(rmdoc)
-        .arg(entry)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(file))
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|err| format!("run unzip: {err} (is unzip on PATH?)"))?;
-    if !status.success() {
-        let _ = fs::remove_file(&part);
-        return Err(format!("unzip exited with {:?}", status.code()));
-    }
-    let size = fs::metadata(&part)
-        .map(|meta| meta.len())
-        .map_err(|err| format!("cannot inspect {}: {err}", part.display()))?;
-    if size == 0 {
-        let _ = fs::remove_file(&part);
-        return Err("the PDF entry is empty".to_owned());
-    }
-    fs::rename(&part, output).map_err(|err| format!("cannot move the PDF into place: {err}"))?;
-    Ok(size)
 }
 
 /// One converter choice.  `rmdocs` came out best on the Paper Pro (it also
@@ -225,15 +195,26 @@ fn on_path(name: &str) -> Option<PathBuf> {
 /// Conversion happens out-of-process because the rM page format is a whole
 /// ecosystem of its own.
 fn convert_rmdoc(rmdoc: &Path, output: &Path) -> Result<Option<String>, String> {
+    let mut errors = Vec::new();
+    // The built-in Rust port of rmdocs comes first; external converters are
+    // only fallbacks when it cannot read the archive.
+    match crate::rmdoc::convert_file(rmdoc) {
+        Ok(bytes) if !bytes.is_empty() => {
+            fs::write(output, &bytes)
+                .map_err(|err| format!("cannot write {}: {err}", output.display()))?;
+            return Ok(Some("rmppp".to_owned()));
+        }
+        Ok(_) => errors.push("rmppp: produced an empty PDF".to_owned()),
+        Err(err) => errors.push(format!("rmppp: {err}")),
+    }
     let candidates = converters();
     if candidates.is_empty() {
-        return Ok(None);
+        return Err(errors.join("; "));
     }
     let stem = output
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "book".to_owned());
-    let mut errors = Vec::new();
     for (index, converter) in candidates.iter().enumerate() {
         let temp = output.with_file_name(format!(".{stem}.convert-{}-{index}", std::process::id()));
         match try_converter(converter, rmdoc, &temp, output) {

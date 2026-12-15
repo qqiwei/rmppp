@@ -15,7 +15,9 @@ path = "src/main.rs"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 crossterm = "0.28"
 if-addrs = "0.15"
+lopdf = { version = "0.48", default-features = false }
 ratatui = "0.29"
 serde_json = "1"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

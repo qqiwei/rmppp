@@ -117,13 +117,15 @@ HEAD/Range 请求会卡住它唯一的 worker。
 
 - `X.rmdoc`：完整包（PDF + 所有笔迹层，对比时用的就是它）；
 - `X.pdf`：从包里解出来的原始 PDF；
-- `X.annotated.pdf`：自动由包里渲染出的带批注 PDF，按顺序尝试 `rmdocs`
-  （直接安装或用 `uv run --with rmdocs`）、`remarquee`、`rmconvert`/
-  `rmconvert.sh`，某个缺失或失败就自动换下一个。它是旁挂文件，不会单独成行。
+- `X.annotated.pdf`：由 `rmppp` 内置的 rmdocs（MIT）Rust 移植自动渲染：V6
+  页面解析、相同的画笔模型和页面合并逻辑，输出与 rmdocs 3.5.3 一致的页面、
+  尺寸和笔迹，不依赖 Python、uv 或 cairo。内置渲染器读不了压缩包时，才按顺序
+  回退到外部转换器：`rmdocs`（直接安装或用 `uv run --with rmdocs`）、
+  `remarquee`、`rmconvert`/`rmconvert.sh`。它是旁挂文件，不会单独成行。
 
 rmdoc 只能从设备取；`ctrl+←` 会拒绝上传 rmdoc，因为网页接口只接受 PDF/EPUB。
-想自动得到带批注的 PDF，安装任一转换器即可（`pipx install rmdocs`、
-`remarquee` 或 `rmconvert.sh`）；没有转换器时 rmdoc 和原始 PDF 仍会保存。
+带批注的 PDF 不需要额外安装转换器；`rmdocs`、`remarquee` 或 `rmconvert.sh`
+只作为回退选项。
 
 目录按需加载：只有展开过的目录才会请求，并在 `--cache-ttl` 秒内复用缓存
 （默认 30；`0` 表示不复用）。未展开的目录不做对比。设备端删除通过 SSH 在

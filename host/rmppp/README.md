@@ -127,16 +127,18 @@ comparison. `ctrl+→` on an annotated document saves three files:
 
 - `X.rmdoc` — the complete bundle (PDF plus every ink layer);
 - `X.pdf` — the original PDF extracted from the bundle;
-- `X.annotated.pdf` — rendered automatically from the bundle: `rmdocs`
-  (directly or through `uv run --with rmdocs`), then `remarquee`, then
-  `rmconvert`/`rmconvert.sh`. A converter that is missing or fails is skipped
-  and the next one is tried. It is a sidecar and never becomes a comparison
-  row of its own.
+- `X.annotated.pdf` — rendered automatically by rmppp's built-in Rust port of
+  rmdocs (MIT): V6 page parsing, the same pen/brush model and page merge as
+  rmdocs 3.5.3, producing the same pages, sizes and strokes without Python,
+  uv or cairo. If the built-in renderer cannot read the archive, external
+  converters are tried in order: `rmdocs` (directly or through `uv run --with
+  rmdocs`), `remarquee`, `rmconvert`/`rmconvert.sh`. It is a sidecar and never
+  becomes a comparison row of its own.
 
 rmdoc is device input only: `ctrl+←` refuses to upload a bundle, because the
-web interface accepts PDF/EPUB. Install one of the converters (`pipx install
-rmdocs`, remarquee, or `rmconvert.sh`) to get the annotated PDF automatically;
-without one the bundle and original PDF are still saved.
+web interface accepts PDF/EPUB. No extra converter is required for the
+annotated PDF; install `rmdocs`, `remarquee` or `rmconvert.sh` only if you
+want a fallback.
 
 Listings are lazy: only an expanded folder is fetched, and it stays reusable
 for `--cache-ttl` seconds (default 30; `0` disables reuse). Collapsed folders
