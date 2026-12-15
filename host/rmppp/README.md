@@ -127,10 +127,11 @@ comparison. `ctrl+→` on an annotated document saves three files:
 
 - `X.rmdoc` — the complete bundle (PDF plus every ink layer);
 - `X.pdf` — the original PDF extracted from the bundle;
-- `X.annotated.pdf` — rendered automatically from the bundle by the first
-  converter found on `PATH`: `remarquee`, `rmdocs`, `rmconvert`, or `uv`
-  with `rmdocs` (`uv run --with rmdocs …`). It is a sidecar and never
-  becomes a comparison row of its own.
+- `X.annotated.pdf` — rendered automatically from the bundle: `rmdocs`
+  (directly or through `uv run --with rmdocs`), then `remarquee`, then
+  `rmconvert`/`rmconvert.sh`. A converter that is missing or fails is skipped
+  and the next one is tried. It is a sidecar and never becomes a comparison
+  row of its own.
 
 rmdoc is device input only: `ctrl+←` refuses to upload a bundle, because the
 web interface accepts PDF/EPUB. Install one of the converters (`pipx install

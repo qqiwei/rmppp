@@ -184,32 +184,33 @@ fn extract_rmdoc_pdf(rmdoc: &Path, entry: &str, output: &Path) -> Result<u64, St
     Ok(size)
 }
 
-/// One converter choice, detected on PATH in this order.  `remarquee` handles
-/// the Paper Pro's V6 pages; `rmdocs` and `rmconvert` are the fallbacks.
+/// One converter choice.  `rmdocs` came out best on the Paper Pro (it also
+/// handles EPUB-backed documents), so it is tried first, directly or through
+/// `uv`; `remarquee` and `rmconvert` follow as fallbacks.
 enum Converter {
-    Remarquee(PathBuf),
     Rmdocs(PathBuf),
-    Rmconvert(PathBuf),
     Uv(PathBuf),
+    Remarquee(PathBuf),
+    Rmconvert(PathBuf),
 }
 
-fn converter() -> Option<Converter> {
-    if let Some(path) = on_path("remarquee") {
-        return Some(Converter::Remarquee(path));
-    }
+fn converters() -> Vec<Converter> {
+    let mut found = Vec::new();
     if let Some(path) = on_path("rmdocs") {
-        return Some(Converter::Rmdocs(path));
-    }
-    if let Some(path) = on_path("rmconvert") {
-        return Some(Converter::Rmconvert(path));
-    }
-    if let Some(path) = on_path("rmconvert.sh") {
-        return Some(Converter::Rmconvert(path));
+        found.push(Converter::Rmdocs(path));
     }
     if let Some(path) = on_path("uv") {
-        return Some(Converter::Uv(path));
+        found.push(Converter::Uv(path));
     }
-    None
+    if let Some(path) = on_path("remarquee") {
+        found.push(Converter::Remarquee(path));
+    }
+    if let Some(path) = on_path("rmconvert") {
+        found.push(Converter::Rmconvert(path));
+    } else if let Some(path) = on_path("rmconvert.sh") {
+        found.push(Converter::Rmconvert(path));
+    }
+    found
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -220,99 +221,122 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// Returns `None` when no converter is installed; `Some(method)` when a PDF
-/// was written.  Conversion happens out-of-process because the rM page format
-/// is a whole ecosystem of its own.
+/// was written.  Converters are tried in order and a failing one is skipped.
+/// Conversion happens out-of-process because the rM page format is a whole
+/// ecosystem of its own.
 fn convert_rmdoc(rmdoc: &Path, output: &Path) -> Result<Option<String>, String> {
-    let Some(converter) = converter() else {
+    let candidates = converters();
+    if candidates.is_empty() {
         return Ok(None);
-    };
+    }
     let stem = output
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "book".to_owned());
-    let temp = output.with_file_name(format!(".{stem}.convert-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&temp);
-    fs::create_dir_all(&temp).map_err(|err| format!("cannot create {}: {err}", temp.display()))?;
+    let mut errors = Vec::new();
+    for (index, converter) in candidates.iter().enumerate() {
+        let temp = output.with_file_name(format!(".{stem}.convert-{}-{index}", std::process::id()));
+        match try_converter(converter, rmdoc, &temp, output) {
+            Ok(method) => return Ok(Some(method)),
+            Err(err) => {
+                let _ = fs::remove_dir_all(&temp);
+                errors.push(err);
+            }
+        }
+    }
+    Err(errors.join("; "))
+}
 
-    let outcome: Result<(&'static str, PathBuf), String> = (|| {
-        Ok(match &converter {
-            Converter::Remarquee(exe) => {
-                let target = temp.join("out.pdf");
-                let first = run_converter(
+fn try_converter(
+    converter: &Converter,
+    rmdoc: &Path,
+    temp: &Path,
+    output: &Path,
+) -> Result<String, String> {
+    let _ = fs::remove_dir_all(temp);
+    fs::create_dir_all(temp).map_err(|err| format!("cannot create {}: {err}", temp.display()))?;
+    let (method, produced) = match converter {
+        Converter::Remarquee(exe) => {
+            let target = temp.join("out.pdf");
+            let first = run_converter(
+                Command::new(exe)
+                    .arg("rmdoc")
+                    .arg("render-v6")
+                    .arg(rmdoc)
+                    .arg("--out")
+                    .arg(&target),
+            );
+            if let Err(first_err) = first {
+                if let Err(second_err) = run_converter(
                     Command::new(exe)
                         .arg("rmdoc")
-                        .arg("render-v6")
+                        .arg("render-legacy")
                         .arg(rmdoc)
                         .arg("--out")
                         .arg(&target),
-                );
-                if let Err(first_err) = first {
-                    if let Err(second_err) = run_converter(
-                        Command::new(exe)
-                            .arg("rmdoc")
-                            .arg("render-legacy")
-                            .arg(rmdoc)
-                            .arg("--out")
-                            .arg(&target),
-                    ) {
-                        return Err(format!("{first_err}; legacy: {second_err}"));
-                    }
+                ) {
+                    return Err(format!("remarquee: {first_err}; legacy: {second_err}"));
                 }
-                ("remarquee", target)
             }
-            Converter::Rmdocs(exe) => {
-                run_converter(Command::new(exe).arg(rmdoc).arg(&temp))
-                    .map_err(|err| format!("rmdocs: {err}"))?;
-                ("rmdocs", pick_pdf(&temp)?)
-            }
-            Converter::Rmconvert(exe) => {
-                let target = temp.join("out.pdf");
-                run_converter(Command::new(exe).arg("-o").arg(&target).arg(rmdoc))
-                    .map_err(|err| format!("rmconvert: {err}"))?;
-                ("rmconvert", target)
-            }
-            Converter::Uv(exe) => {
-                let mut command = Command::new(exe);
-                command
-                    .arg("run")
-                    .arg("--with")
-                    .arg("rmdocs")
-                    .arg("rmdocs")
-                    .arg(rmdoc)
-                    .arg(&temp);
-                // cairocffi looks for libcairo by its Linux name; Homebrew's
-                // /opt/homebrew/lib provides libcairo.2.dylib.
-                if cfg!(target_os = "macos") && Path::new("/opt/homebrew/lib").is_dir() {
-                    let existing = env::var("DYLD_FALLBACK_LIBRARY_PATH").unwrap_or_default();
-                    let value = if existing.is_empty() {
-                        "/opt/homebrew/lib".to_owned()
-                    } else {
-                        format!("/opt/homebrew/lib:{existing}")
-                    };
-                    command.env("DYLD_FALLBACK_LIBRARY_PATH", value);
-                }
-                run_converter(&mut command).map_err(|err| format!("uv + rmdocs: {err}"))?;
-                ("uv + rmdocs", pick_pdf(&temp)?)
-            }
-        })
-    })();
-    let (method, produced) = match outcome {
-        Ok(pair) => pair,
-        Err(err) => {
-            let _ = fs::remove_dir_all(&temp);
-            return Err(err);
+            ("remarquee", target)
+        }
+        Converter::Rmdocs(exe) => {
+            let mut command = Command::new(exe);
+            command.arg(rmdoc).arg(temp);
+            run_converter(apply_cairo_env(&mut command)).map_err(|err| format!("rmdocs: {err}"))?;
+            (
+                "rmdocs",
+                pick_pdf(temp).map_err(|err| format!("rmdocs: {err}"))?,
+            )
+        }
+        Converter::Rmconvert(exe) => {
+            let target = temp.join("out.pdf");
+            let mut command = Command::new(exe);
+            command.arg("-o").arg(&target).arg(rmdoc);
+            run_converter(apply_cairo_env(&mut command))
+                .map_err(|err| format!("rmconvert: {err}"))?;
+            ("rmconvert", target)
+        }
+        Converter::Uv(exe) => {
+            let mut command = Command::new(exe);
+            command
+                .arg("run")
+                .arg("--with")
+                .arg("rmdocs")
+                .arg("rmdocs")
+                .arg(rmdoc)
+                .arg(temp);
+            run_converter(apply_cairo_env(&mut command))
+                .map_err(|err| format!("uv + rmdocs: {err}"))?;
+            (
+                "uv + rmdocs",
+                pick_pdf(temp).map_err(|err| format!("uv + rmdocs: {err}"))?,
+            )
         }
     };
 
     let size = fs::metadata(&produced).map(|meta| meta.len()).unwrap_or(0);
     if size == 0 {
-        let _ = fs::remove_dir_all(&temp);
-        return Err(format!("{} wrote an empty PDF", method));
+        return Err(format!("{method} wrote an empty PDF"));
     }
     fs::rename(&produced, output)
-        .map_err(|err| format!("cannot move the annotated PDF into place: {err}"))?;
-    let _ = fs::remove_dir_all(&temp);
-    Ok(Some(method.to_owned()))
+        .map_err(|err| format!("{method}: cannot move the annotated PDF into place: {err}"))?;
+    Ok(method.to_owned())
+}
+
+/// cairocffi looks for libcairo by its Linux name; Homebrew's
+/// `/opt/homebrew/lib` provides `libcairo.2.dylib`.
+fn apply_cairo_env(command: &mut Command) -> &mut Command {
+    if cfg!(target_os = "macos") && Path::new("/opt/homebrew/lib").is_dir() {
+        let existing = env::var("DYLD_FALLBACK_LIBRARY_PATH").unwrap_or_default();
+        let value = if existing.is_empty() {
+            "/opt/homebrew/lib".to_owned()
+        } else {
+            format!("/opt/homebrew/lib:{existing}")
+        };
+        command.env("DYLD_FALLBACK_LIBRARY_PATH", value);
+    }
+    command
 }
 
 fn run_converter(command: &mut Command) -> Result<(), String> {

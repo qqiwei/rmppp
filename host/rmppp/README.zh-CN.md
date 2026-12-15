@@ -117,9 +117,9 @@ HEAD/Range 请求会卡住它唯一的 worker。
 
 - `X.rmdoc`：完整包（PDF + 所有笔迹层，对比时用的就是它）；
 - `X.pdf`：从包里解出来的原始 PDF；
-- `X.annotated.pdf`：自动由包里渲染出的带批注 PDF，使用 PATH 上找到的第一个
-  转换器：`remarquee`、`rmdocs`、`rmconvert`，或 `uv` + `rmdocs`
-  （`uv run --with rmdocs …`）。它是旁挂文件，不会单独成行。
+- `X.annotated.pdf`：自动由包里渲染出的带批注 PDF，按顺序尝试 `rmdocs`
+  （直接安装或用 `uv run --with rmdocs`）、`remarquee`、`rmconvert`/
+  `rmconvert.sh`，某个缺失或失败就自动换下一个。它是旁挂文件，不会单独成行。
 
 rmdoc 只能从设备取；`ctrl+←` 会拒绝上传 rmdoc，因为网页接口只接受 PDF/EPUB。
 想自动得到带批注的 PDF，安装任一转换器即可（`pipx install rmdocs`、
