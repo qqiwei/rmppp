@@ -116,7 +116,9 @@ side that would receive it. After an actual copy the arrow turns green and
 keeps the real direction. Device sizes are read over SSH from the
 `<uuid>.pdf` stored next to each document, one batch per expanded folder; the
 web export endpoint is never asked for headers because on this firmware a
-HEAD/range request stalls its single worker.
+HEAD/range request stalls its single worker. The stored PDF is the original
+import, so an annotated device copy can export slightly larger than the size
+shown here.
 
 Listings are lazy: only an expanded folder is fetched, and it stays reusable
 for `--cache-ttl` seconds (default 30; `0` disables reuse). Collapsed folders

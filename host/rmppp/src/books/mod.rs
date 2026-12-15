@@ -231,7 +231,12 @@ impl App {
                 self.copies.remove(&node.rel());
                 self.status = message;
                 self.status_error = false;
-                self.reload_dir(&node.parent, None);
+                // Forget the row locally instead of re-listing: a device
+                // delete restarts xochitl, so the web interface is briefly
+                // down and an immediate reload would just show a curl error.
+                self.lib.invalidate(&node.parent);
+                self.tree.drop_item(side, &node.rel());
+                self.refresh_rows();
                 // The row disappeared: land on the next row below, or the last
                 // row above when the deleted file was the last one.
                 self.selected = old_index.min(self.rows.len().saturating_sub(1));

@@ -625,6 +625,30 @@ impl Tree {
         found
     }
 
+    /// Forget one side of a row after a confirmed delete, without asking the
+    /// device again: xochitl is restarted by a device delete, so an immediate
+    /// listing would only race the reboot.
+    pub fn drop_item(&mut self, side: Side, rel: &str) {
+        let parent_rel = rel.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("");
+        let Some(path) = self.find_path(parent_rel) else {
+            return;
+        };
+        let Some(parent) = self.node_at_mut(&path) else {
+            return;
+        };
+        let Some(index) = parent.children.iter().position(|child| child.rel() == rel) else {
+            return;
+        };
+        let child = &mut parent.children[index];
+        match side {
+            Side::Device => child.device = None,
+            Side::Local => child.local = None,
+        }
+        if child.device.is_none() && child.local.is_none() {
+            parent.children.remove(index);
+        }
+    }
+
     /// Reload one folder after a copy or delete, keeping expansion deeper in
     /// the subtree and replacing this folder's cached comparison data.
     pub fn reload(&mut self, library: &mut Library, rel: &str) -> Result<(), String> {
@@ -1004,6 +1028,35 @@ mod tests {
         assert_eq!(item("Book", Kind::Pdf, None).label(), "Book.pdf");
         assert_eq!(item("Book.pdf", Kind::Pdf, None).label(), "Book.pdf");
         assert_eq!(item("Folder", Kind::Dir, None).label(), "Folder/");
+    }
+
+    #[test]
+    fn drop_item_removes_one_side_and_prunes_empty_rows() {
+        let mut root = Node::folder(
+            "",
+            Item {
+                name: String::new(),
+                kind: Kind::Dir,
+                id: None,
+                size: None,
+            },
+        );
+        root.children = vec![
+            Node::file(
+                "",
+                Some(item("Book.pdf", Kind::Pdf, None)),
+                Some(local_item("Book.pdf", Kind::Pdf, 1)),
+            ),
+            Node::file("", Some(item("Only.pdf", Kind::Pdf, None)), None),
+        ];
+        let mut tree = Tree { root };
+
+        tree.drop_item(Side::Device, "Book");
+        assert!(tree.root.children[0].device.is_none());
+        assert!(tree.root.children[0].local.is_some());
+
+        tree.drop_item(Side::Device, "Only");
+        assert_eq!(tree.root.children.len(), 1);
     }
 
     #[test]
