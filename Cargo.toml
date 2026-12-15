@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/rmpp-sh", "crates/rmpp-web"]
+members = ["host/rmppp"]
 resolver = "2"
 
 [profile.release]

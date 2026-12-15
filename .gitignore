@@ -6,7 +6,7 @@ dist/
 *.pass
 .env
 
-# Python (rmpp-cn)
+# Python (rmppp-cn)
 .build/
 __pycache__/
 *.pyc

@@ -1,0 +1,49 @@
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<!-- rmppp-cn: Chinese UI font fallback, managed by rmppp-cn.
+     Generated from fonts.conf.in at install time: the family names below are
+     taken from the fonts actually installed on the tablet.  Written locally to
+     .build/fonts.conf (gitignored) and pushed to
+     /home/root/.config/fontconfig/fonts.conf. -->
+<fontconfig>
+
+  <!-- Any request tagged as Chinese prefers a family with Han glyphs. -->
+  <match target="pattern">
+    <test name="lang" compare="contains"><string>zh</string></test>
+    <edit name="family" mode="prepend" binding="strong">
+      <string>@CJK_FAMILY@</string>
+    </edit>
+  </match>
+
+  <!-- The UI asks for @UI_FAMILY@; put the CJK family first. -->
+  <match target="pattern">
+    <test name="family"><string>@UI_FAMILY@</string></test>
+    <edit name="family" mode="prepend" binding="strong">
+      <string>@CJK_FAMILY@</string>
+    </edit>
+  </match>
+
+  <!-- The Paper Pro UI uses its own family name (measured from xochitl's
+       font requests); make it resolve to the CJK family directly. -->
+  <match target="pattern">
+    <test name="family"><string>reMarkable Sans</string></test>
+    <edit name="family" mode="prepend" binding="strong">
+      <string>@CJK_FAMILY@</string>
+    </edit>
+  </match>
+
+  <!-- Generic families, for text drawn without an explicit family. -->
+  <match target="pattern">
+    <test name="family"><string>sans-serif</string></test>
+    <edit name="family" mode="prepend" binding="strong">
+      <string>@CJK_FAMILY@</string>
+    </edit>
+  </match>
+  <match target="pattern">
+    <test name="family"><string>serif</string></test>
+    <edit name="family" mode="prepend" binding="strong">
+      <string>@CJK_FAMILY@</string>
+    </edit>
+  </match>
+
+</fontconfig>
